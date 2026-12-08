@@ -47,14 +47,22 @@ dockerize -template /etc/transmission/environment-variables.tmpl:/etc/transmissi
 TRANSMISSION_CONTROL_OPTS="--script-security 2 --up /etc/transmission/start.sh --down /etc/transmission/stop.sh"
 
 if [ -n "${LOCAL_NETWORK-}" ]; then
-	for i in $(echo $LOCAL_NETWORK | sed "s/,/ /g")
-		do
-			eval $(/sbin/ip r l m 0.0.0.0 | awk '{if($5!="tun0"){print "GW="$3"\nINT="$5; exit}}')
-			if [ -n "${GW-}" -a -n "${INT-}" ]; then
-				echo "adding route to local network $i via $GW dev $INT"
-				/sbin/ip r a $i via "$GW" dev "$INT"
-			fi
+	lan_route=$(ip -4 route show default | awk '
+		$1 == "default" && $2 == "via" && $4 == "dev" && $5 != "tun0" {
+			print $3, $5
+			exit
+		}')
+	if [ -n "$lan_route" ]; then
+		gateway=${lan_route% *}
+		interface=${lan_route#* }
+		printf '%s\n' "$LOCAL_NETWORK" | tr ', ' '\n\n' | while IFS= read -r network; do
+			[ -n "$network" ] || continue
+			echo "adding route to local network $network via $gateway dev $interface"
+			ip -4 route replace "$network" via "$gateway" dev "$interface"
 		done
+	else
+		echo "Could not find an IPv4 default gateway to route LOCAL_NETWORK" >&2
+	fi
 fi
 
 exec openvpn $TRANSMISSION_CONTROL_OPTS $OPENVPN_OPTS --config "$OPENVPN_CONFIG"
